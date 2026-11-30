@@ -560,8 +560,13 @@ export default {
   async handle(request, env) {
     const url = new URL(request.url);
 
-    if (REDIRECT_HOSTS.has(url.hostname)) {
+    // Host and scheme in one hop. http:// used to serve 200 on the canonical
+    // host, so Google indexed http duplicates of live pages. Only production
+    // hosts are forced: wrangler dev on http://localhost must keep working.
+    if (REDIRECT_HOSTS.has(url.hostname)
+        || (url.hostname === CANONICAL_HOST && url.protocol === 'http:')) {
       url.hostname = CANONICAL_HOST;
+      url.protocol = 'https:';
       return Response.redirect(url.toString(), 301);
     }
 
