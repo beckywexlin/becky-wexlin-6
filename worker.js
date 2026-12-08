@@ -531,12 +531,38 @@ function isCacheablePage(url) {
   return !UNCACHEABLE.test(url.pathname);
 }
 
+// Holiday ordering deadline in the announcement bar. Printify's US providers
+// close standard shipping for Christmas Dec 7–9, 2026; Dec 8 covers nearly all
+// of them. Injected here so it switches itself off at the cutoff: the
+// static bar in 51 pages stays untouched and no deploy is needed afterwards.
+const HOLIDAY_CUTOFF = Date.parse('2026-12-09T08:00:00Z'); // end of Tue Dec 8, PT
+const HOLIDAY_LINE = '<span><strong>Christmas delivery (US): order by Tue Dec 8</strong> &nbsp;&middot;&nbsp;</span>';
+
+function withHolidayDeadline(res) {
+  if (Date.now() >= HOLIDAY_CUTOFF) return res;
+  if (res.status !== 200 || !(res.headers.get('content-type') || '').includes('text/html')) return res;
+  let i = 0;
+  return new HTMLRewriter()
+    .on('.announce-inner > span', {
+      element(el) { if (i++ % 2 === 0) el.before(HOLIDAY_LINE, { html: true }); },
+    })
+    // Cart drawer, on every page including product pages (which have no bar).
+    .on('.cart-shipping-note', {
+      element(el) { el.after('<p class="cart-shipping-note" style="font-weight:700;">Christmas delivery (US): order by Tue Dec 8</p>', { html: true }); },
+    })
+    .transform(res);
+}
+
 export default {
+  async fetch(request, env, ctx) {
+    return withHolidayDeadline(await this.serve(request, env, ctx));
+  },
+
   // Every HTML response is assembled on the fly (catalog fetch + HTMLRewriter),
   // which put ~800ms of TTFB in front of every paint. A short edge cache means
   // only the first visitor in each datacenter pays that. 60s is deliberately
   // brief: a deploy goes fully live within a minute without a purge.
-  async fetch(request, env, ctx) {
+  async serve(request, env, ctx) {
     if (request.method !== 'GET' || !isCacheablePage(new URL(request.url))) {
       return this.handle(request, env);
     }

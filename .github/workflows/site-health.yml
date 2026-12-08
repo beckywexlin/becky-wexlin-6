@@ -1,0 +1,53 @@
+name: Site health
+
+# Two silent outages in 2026 cost two months of sales: Oct 6 an old API build
+# made every product page 404, and Nov 19 the domain expired at Squarespace.
+# Nobody noticed for weeks. This runs every 6 hours and fails loudly; GitHub
+# emails the repo owner when a scheduled run fails.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the store end to end
+        run: |
+          set -u
+          SITE=https://www.beckywexlin.com
+          fail=0
+          bad() { echo "::error::$1"; fail=1; }
+
+          for p in / /shop /collections/graphic-tees /checkout; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE$p")
+            [ "$code" = 200 ] || bad "$p returned $code"
+          done
+
+          cards=$(curl -s "$SITE/shop" | grep -o 'class="shop-product-card"' | wc -l)
+          echo "shop cards: $cards"
+          [ "$cards" -ge 30 ] || bad "/shop shows only $cards products (expected 70+). Check the becky-wexlin-api worker: every product needs a slug."
+
+          # First product linked from /shop must render with a price.
+          slug=$(curl -s "$SITE/shop" | tr '\n' ' ' | awk -F'class="shop-product-card"' '{print $2}' | grep -o 'href="/[a-z0-9-]*"' | head -1 | cut -d'"' -f2)
+          if [ -n "$slug" ]; then
+            page=$(curl -s -w '\n%{http_code}' "$SITE$slug")
+            [ "$(echo "$page" | tail -1)" = 200 ] || bad "product page $slug is not 200"
+            echo "$page" | grep -q '"price"' || bad "product page $slug has no price"
+          else
+            bad "could not find a product link on /shop"
+          fi
+
+          curl -s "$SITE/" | grep -q 'G-WYJNL0114K' || bad "GA4 tag G-WYJNL0114K missing from homepage"
+
+          sudo apt-get install -y -qq whois >/dev/null 2>&1
+          exp=$(whois beckywexlin.com | grep -i 'Registry Expiry Date' | head -1 | awk '{print $NF}')
+          if [ -n "$exp" ]; then
+            days=$(( ( $(date -d "$exp" +%s) - $(date +%s) ) / 86400 ))
+            echo "domain expires $exp ($days days)"
+            [ "$days" -ge 30 ] || bad "beckywexlin.com expires in $days days. Renew it now."
+          fi
+          whois beckywexlin.com | grep -qi clienthold && bad "domain is on clientHold, so the site is offline"
+
+          exit $fail
